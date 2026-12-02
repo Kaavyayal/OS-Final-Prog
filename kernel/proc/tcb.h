@@ -49,10 +49,14 @@ struct TCB {
   // System calls in a row that went straight back to user mode.
   //   Q: Why make the thread take a turn in the ready queue after a few?
   uint32_t direct_returns = 0;
+  // The mask and saved handler frames belong to the interrupted thread.
   uint64_t blocked = 0;
+  bool broken_pipe_pending = false;
   bool signal_checked = false;
   int fault_signal = 0;
   int fault_code = 1;
+  int fault_vector = 0;
+  uint64_t fault_error = 0;
   uint64_t fault_address = 0;
   struct SignalFrame {
     SavedState saved;

@@ -36,7 +36,14 @@ Idtr idtr{sizeof(idt) - 1, (uintptr_t)idt};
 } // namespace impl
 
 extern "C" void generalProtectionHandler_();
+extern "C" void divideErrorHandler_();
+extern "C" void breakpointHandler_();
+extern "C" void invalidOpcodeHandler_();
 void IDT::init_system() {
+  IDT::interrupt(0, uintptr_t(divideErrorHandler_));
+  // User code may execute INT3. Keep interrupts disabled while saving state.
+  IDT::interrupt(3, uintptr_t(breakpointHandler_), 3);
+  IDT::interrupt(6, uintptr_t(invalidOpcodeHandler_));
   IDT::interrupt(13, uintptr_t(generalProtectionHandler_));
   // init_core points the APIC at spurious_index
   IDT::interrupt(impl::spurious_index, (uintptr_t)spuriousHandler_);
@@ -56,10 +63,10 @@ void IDT::init_core(void) {
   asm volatile("lidt %0" : : "m"(impl::idtr));
 }
 
-void IDT::interrupt(uint32_t index, uintptr_t handler) {
+void IDT::interrupt(uint32_t index, uintptr_t handler, uint32_t dpl) {
   using namespace impl;
 
-  idt[index].set(handler, 0xe, 0);
+  idt[index].set(handler, 0xe, dpl);
 }
 
 void IDT::trap(uint32_t index, uintptr_t handler, uint32_t dpl) {

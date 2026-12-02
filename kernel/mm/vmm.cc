@@ -535,11 +535,12 @@ static PPN shared_zero() {
   return frame;
 }
 
-// Maps va's page if a VME allows the access; false for a segfault.
+// Maps va's page if the VME allows access and its backing page exists.
 //   Q: What three cases make it return false?
 //   Q: Why does it hold the lock while reading a file page?
 //   Q: What if another thread already mapped the page?
-static sync<bool> resolve_fault(Process process, VA va, bool write) {
+static sync<bool> resolve_fault(Process process, VA va, bool write,
+                                bool *past_eof = nullptr) {
 
   // va may be high-mem: make the VPN only after the low-mem check.
   const VPN vpn{va};
@@ -556,10 +557,17 @@ static sync<bool> resolve_fault(Process process, VA va, bool write) {
     co_return !write || existing->write;
   }
 
+  // The last partial file page is valid. A whole page past EOF is a bus error.
+  const uint64_t file_byte = file_byte_for(vme, vpn);
+  if (vme->args.file != nullptr &&
+      file_byte >= (co_await vme->args.file->size_in_bytes())) {
+    if (past_eof != nullptr)
+      *past_eof = true;
+    co_return false;
+  }
+
   if (vme->args.shared != nullptr) {
-    uint64_t index = (vme->args.file_offset + vpn - vme->start).vpn();
-    if (vme->args.file != nullptr && index * FRAME_SIZE >=
-        co_await vme->args.file->size_in_bytes()) co_return false;
+    const uint64_t index = (vme->args.file_offset + vpn - vme->start).vpn();
     PPN frame{co_await vme->args.shared->get(index, vme->args.file != nullptr ? vme->args.file.operator->() : nullptr)};
     physMem.retain(frame);
     auto entry = make_pte(frame, vme->args.access == Access::READ_WRITE,
@@ -587,12 +595,9 @@ static sync<bool> resolve_fault(Process process, VA va, bool write) {
   const PPN frame = physMem.alloc();
   if (vme->args.file != nullptr) {
     // the file's page, zeros past its end
-    const uint64_t file_byte = file_byte_for(vme, vpn);
-    if (file_byte < co_await vme->args.file->size_in_bytes()) {
-      const auto n = co_await vme->args.file->read_all(uint32_t(file_byte),
-                                                       FRAME_SIZE, VA{frame});
-      ASSERT(n > 0);
-    }
+    const auto n = co_await vme->args.file->read_all(uint32_t(file_byte),
+                                                     FRAME_SIZE, VA{frame});
+    ASSERT(n > 0);
   }
   // low-mem is user memory
   map(cr3, vpn, frame, true, vme->args.access == Access::READ_WRITE, !vme->args.executable);
@@ -641,16 +646,15 @@ static PageTry try_with_user_page(Mutex<VME *>::Proof &proof, CR3 cr3, VA at,
 
 ////////////////////////////// Page faults //////////////////////////////
 
-// Ends the whole process, like SIGSEGV.
-//   Q: Why must exit_group come before the thread's exit?
-static sync<void> segmentation_violation(Thread thread, VA va) {
+// Report a bad address or protection violation to the faulting thread.
+static sync<void> segmentation_violation(Thread thread, VA va, uint64_t error) {
   int code = 1; // SEGV_MAPERR: no mapping covers the address.
   {
     auto proof = co_await thread->process->vmes;
     if (va >= VA_START && va < VA_END && VME::find(VPN{va}, proof))
       code = 2; // SEGV_ACCERR: a mapping exists but rejects the access.
   }
-  Signals::fault(std::move(thread), va.va(), code);
+  Signals::fault(std::move(thread), va.va(), code, 11, 14, error);
 }
 
 // Handles a user page fault, start to finish.
@@ -659,7 +663,7 @@ static sync<void> segmentation_violation(Thread thread, VA va) {
 static sync<void> handle_user_fault(Thread thread, VA va, uint64_t error_code) {
   if ((error_code & 1) != 0 && (error_code & 2) == 0) {
     // A present page means a protection violation (e.g. kernel memory)
-    co_await segmentation_violation(std::move(thread), va);
+    co_await segmentation_violation(std::move(thread), va, error_code);
     co_return;
   }
   if (thread->process->exiting()) {
@@ -668,14 +672,18 @@ static sync<void> handle_user_fault(Thread thread, VA va, uint64_t error_code) {
     co_return;
   }
   // error code bit 1: it was a write
-  if (co_await resolve_fault(thread->process, va, (error_code & 2) != 0)) {
+  bool past_eof = false;
+  if (co_await resolve_fault(thread->process, va, (error_code & 2) != 0,
+                             &past_eof)) {
     // A resolved demand/COW fault retries the interrupted instruction. It is
     // not a signal delivery point: a nested handler here can overwrite an
     // in-progress read/modify/write in the interrupted handler.
     thread->signal_checked = true;
     std::move(thread).schedule();
+  } else if (past_eof) {
+    Signals::fault(std::move(thread), va.va(), 2, 7, 14, error_code);
   } else {
-    co_await segmentation_violation(std::move(thread), va);
+    co_await segmentation_violation(std::move(thread), va, error_code);
   }
 }
 

@@ -215,34 +215,50 @@ sync<int64_t> Syscall::extended(Thread t, uint32_t number) {
   }
   if (number == 62) {
     int pid = int(s.rdi), sig = int(s.rsi);
-    if (pid <= 0 || (sig != 0 && sig != 2 && sig != 10 && sig != 11 &&
-                     sig != 14 && sig != 15))
+    if (pid <= 0 ||
+        (sig != 0 && sig != Signals::sigkill && !Signals::catchable(sig)))
       co_return EINVAL;
     if (!Signals::exists(pid))
       co_return -3;
     auto target = Signals::find(pid);
     if (target == nullptr || target->exiting())
       co_return 0;
-    if (sig) {
-      LockGuard g{target->signal_lock};
-      target->pending |= 1ULL << (sig - 1);
-      target->senders[sig] = p->pid;
-    }
+    // SIGKILL bypasses handler and pending-signal delivery.
+    if (sig == Signals::sigkill)
+      target.exit_group(wait_status::killed(sig));
+    else if (sig)
+      Signals::post_standard(target, sig, p->pid);
     co_return 0;
   }
   if (number == 13) {
     int sig = int(s.rdi);
-    if (s.r10 != 8 ||
-        (sig != 2 && sig != 10 && sig != 11 && sig != 14 && sig != 15))
+    if (s.r10 != 8 || !Signals::catchable(sig))
       co_return EINVAL;
+    PCB::Action a;
     if (s.rsi) {
-      PCB::Action a;
       if (!co_await VMM::copy_in(p, &a, VA{s.rsi}, sizeof(a)))
         co_return EFAULT;
       if (a.flags & ~uint64_t(0x4 | 0x4000000 | 0x10000000))
         co_return EINVAL;
+    }
+    if (s.rdx) {
+      PCB::Action previous;
+      {
+        LockGuard g{p->signal_lock};
+        previous = p->actions[sig];
+      }
+      // Copy out before installing so a bad output pointer leaves the action intact.
+      if (!co_await VMM::copy_out(p, VA{s.rdx}, &previous, sizeof(previous)))
+        co_return EFAULT;
+    }
+    if (s.rsi) {
       LockGuard g{p->signal_lock};
       p->actions[sig] = a;
+      if (a.handler == 1 ||
+          (a.handler == 0 && Signals::default_ignored(sig))) {
+        p->pending &= ~Signals::bit(sig);
+        p->senders[sig] = 0;
+      }
     }
     co_return 0;
   }

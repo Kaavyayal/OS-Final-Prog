@@ -14,6 +14,7 @@
 #include "proc/pcb.h"
 
 #include "mm/vmm.h"
+#include "proc/signals.h"
 #include "sched/spin_lock.h"
 #include <utility>
 
@@ -27,6 +28,12 @@ PCB::~PCB() {
   VMM::free_memory(cr3, vmes);
   // exit_group's if there was one, its leader's otherwise (like Linux)
   std::move(exit_setter).set(exiting_ ? group_status : leader_status);
+  // Notify a live parent while leaving the exit result available to wait4.
+  if (ppid != 0) {
+    auto parent = Signals::find(int(ppid));
+    if (parent != nullptr)
+      Signals::post_standard(parent, 17, pid);
+  }
   // the process is done (see Process::create)
   impl::finished.fetch_add(1);
 }

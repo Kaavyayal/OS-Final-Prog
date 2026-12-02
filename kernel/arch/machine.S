@@ -274,11 +274,51 @@ generalProtectionHandler_:
         mov %rcx,SS_RFLAGS(%rax)
         mov 32(%rsp),%rcx
         mov %rcx,SS_RSP(%rax)
+        mov (%rsp), %rdi
         call userGeneralProtection
         ud2
-9:      ud2
+9:
+        cld
+        mov $13, %edi
+        mov 8(%rsp), %rsi
+        and $-16, %rsp
+        call kernelCpuException
+        ud2
 
-	// call_on_stack_(arg, fn, stack_top): runs fn(arg) on another stack.
+        // Divide error, breakpoint, and invalid opcode push no error code.
+        .macro USER_EXCEPTION name, vector
+        .global \name
+\name:
+        testb $3, 8(%rsp)
+        jz 1f
+        swapgs
+        clac
+        cld
+        SAVE_STATE
+        mov (%rsp), %rcx
+        mov %rcx, SS_RIP(%rax)
+        mov 16(%rsp), %rcx
+        mov %rcx, SS_RFLAGS(%rax)
+        mov 24(%rsp), %rcx
+        mov %rcx, SS_RSP(%rax)
+        mov $\vector, %edi
+        and $-16, %rsp
+        call userCpuException
+        ud2
+1:
+        cld
+        mov $\vector, %edi
+        mov (%rsp), %rsi
+        and $-16, %rsp
+        call kernelCpuException
+        ud2
+        .endm
+
+        USER_EXCEPTION divideErrorHandler_, 0
+        USER_EXCEPTION breakpointHandler_, 3
+        USER_EXCEPTION invalidOpcodeHandler_, 6
+
+// call_on_stack_(arg, fn, stack_top): runs fn(arg) on another stack.
 	//   Q: Why must stack_top be 16-byte aligned?
 	//   Q: How does it get back to the caller's stack?
 	.global call_on_stack_

@@ -20,6 +20,7 @@
 #include "proc/ccb.h"
 #include "proc/files.h"
 #include "proc/process.h"
+#include "proc/signals.h"
 #include "proc/thread.h"
 #include "sched/async.h"
 #include "sched/atomic.h"
@@ -69,10 +70,11 @@ struct PCB {
   struct Action {
     uint64_t handler = 0, flags = 0, restorer = 0, mask = 0;
   };
+  // Process-wide dispositions, pending bits, sender IDs, and the alarm deadline.
   SpinLock signal_lock;
-  Action actions[16];
+  Action actions[Signals::standard_max + 1]{};
   uint64_t pending = 0, alarm_at = 0;
-  uint64_t senders[16]{};
+  uint64_t senders[Signals::standard_max + 1]{};
   uint64_t ppid = 0;
   async<int> parent_exited;
   Mutex<FileTable> files{};

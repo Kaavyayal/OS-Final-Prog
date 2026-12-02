@@ -73,8 +73,9 @@ sync<int64_t> Syscall::fork_process(Thread parent) {
   }
   {
     LockGuard g{p->signal_lock};
-    for (int i = 0; i < 16; ++i)
-      c->actions[i] = p->actions[i];
+    // Fork inherits dispositions. Pending signals belong to the parent.
+    for (int sig = 1; sig <= Signals::standard_max; ++sig)
+      c->actions[sig] = p->actions[sig];
   }
   child->blocked = parent->blocked;
   auto dest = &child->signal_frames;

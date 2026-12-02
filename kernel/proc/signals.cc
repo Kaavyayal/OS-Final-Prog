@@ -1,5 +1,6 @@
 #include "proc/signals.h"
 #include "arch/pit.h"
+#include "lib/print.h"
 #include "proc/pcb.h"
 #include "proc/tcb.h"
 namespace {
@@ -43,18 +44,42 @@ void reap(int pid) {
       return;
     }
 }
+void post_standard(Process target, int sig, uint64_t sender) {
+  LockGuard g{target->signal_lock};
+  const auto &action = target->actions[sig];
+  if (action.handler == 1 ||
+      (action.handler == 0 && default_ignored(sig)))
+    return;
+
+  // Repeated standard signals share one pending bit and keep the first sender.
+  const auto mask = bit(sig);
+  if (!(target->pending & mask)) {
+    target->senders[sig] = sender;
+    target->pending |= mask;
+  }
+}
+
 bool pending(Thread t) {
   auto p = t->process;
   LockGuard g{p->signal_lock};
   if (p->alarm_at && Pit::jiffies.get() >= p->alarm_at) {
     p->alarm_at = 0;
-    p->pending |= 1ULL << 13;
+    if (!(p->pending & bit(14))) {
+      p->senders[14] = 0;
+      p->pending |= bit(14);
+    }
   }
-  return t->fault_signal || (p->pending & ~t->blocked);
+  return t->fault_signal ||
+         (t->broken_pipe_pending && !(t->blocked & bit(13))) ||
+         (p->pending & ~t->blocked);
 }
-void fault(Thread t, uint64_t address, int code) {
+void fault(Thread t, uint64_t address, int code, int sig, int vector,
+           uint64_t error) {
+  // A synchronous exception belongs to the thread that took it.
   t->fault_code = code;
-  t->fault_signal = 11;
+  t->fault_signal = sig;
+  t->fault_vector = vector;
+  t->fault_error = error;
   t->fault_address = address;
   t.schedule();
 }
@@ -70,24 +95,31 @@ sync<void> deliver(Thread t) {
     if (fault) {
       sig = t->fault_signal;
       t->fault_signal = 0;
-    } else
-      for (int i = 1; i < 16; ++i)
-        if ((p->pending & ~t->blocked) & (1ULL << (i - 1))) {
+    } else if (t->broken_pipe_pending && !(t->blocked & bit(13))) {
+      // A broken pipe signals the writer. kill(SIGPIPE) is process-directed.
+      sig = 13;
+      t->broken_pipe_pending = false;
+    } else {
+      for (int i = 1; i <= standard_max; ++i)
+        if ((p->pending & ~t->blocked) & bit(i)) {
           sig = i;
-          p->pending &= ~(1ULL << (i - 1));
+          p->pending &= ~bit(i);
+          sender = p->senders[i];
           break;
         }
+    }
     if (!sig)
       co_return;
     action = p->actions[sig];
-    sender = p->senders[sig];
   }
-  if (action.handler == 1 && !fault)
+  if (!fault &&
+      (action.handler == 1 ||
+       (action.handler == 0 && default_ignored(sig))))
     co_return;
-  if (action.handler <= 1 || (fault && (t->blocked & (1ULL << (sig - 1)))) ||
+  if (action.handler <= 1 || (fault && (t->blocked & bit(sig))) ||
       action.handler >= (1ULL << 47) || !action.restorer ||
       !(action.flags & 0x4000000)) {
-    p.exit_group(action.handler <= 1 && !fault ? sig : 11);
+    p.exit_group(wait_status::killed(fault || action.handler == 0 ? sig : 11));
     t.exit(0);
     co_return;
   }
@@ -97,7 +129,7 @@ sync<void> deliver(Thread t) {
   frame->next = t->signal_frames;
   // Red zone plus Linux-compatible ucontext and siginfo, on the user stack.
   uint64_t base = ((t->state.rsp - 128 - 1024) & ~uint64_t(15)) - 8;
-  char data[1024]{};
+  alignas(uint64_t) char data[1024]{};
   auto words = reinterpret_cast<uint64_t *>(data);
   words[0] = action.restorer;
   uint64_t *r = reinterpret_cast<uint64_t *>(data + 8 + 40);
@@ -121,10 +153,10 @@ sync<void> deliver(Thread t) {
   r[16] = s.rip;
   r[17] = s.rflags;
   r[18] = 0x002b000000000033ULL;
-  r[19] = fault ? 4 : 0;
-  r[20] = fault ? 14 : 0;
+  r[19] = fault ? t->fault_error : 0;
+  r[20] = fault ? t->fault_vector : 0;
   r[21] = t->blocked;
-  r[22] = fault ? t->fault_address : 0;
+  r[22] = fault && t->fault_vector == 14 ? t->fault_address : 0;
   *reinterpret_cast<uint64_t *>(data + 8 + 296) = t->blocked;
   int *info = reinterpret_cast<int *>(data + 512);
   info[0] = sig;
@@ -134,12 +166,13 @@ sync<void> deliver(Thread t) {
   frame->user_context = base + 8;
   if (!co_await VMM::copy_out(p, VA{base}, data, sizeof(data))) {
     delete frame;
-    p.exit_group(11);
+    p.exit_group(wait_status::killed(11));
     t.exit(0);
     co_return;
   }
   t->signal_frames = frame;
-  t->blocked |= action.mask | (1ULL << (sig - 1));
+  // Block this signal during its handler. rt_sigreturn restores the old mask.
+  t->blocked |= action.mask | bit(sig);
   s.rsp = base;
   s.rip = action.handler;
   s.rdi = sig;
@@ -149,8 +182,22 @@ sync<void> deliver(Thread t) {
 }
 } // namespace Signals
 
-extern "C" [[noreturn]] void userGeneralProtection() {
+extern "C" [[noreturn]] void userGeneralProtection(uint64_t error) {
   sti();
-  Signals::fault(Thread::current(), 0);
+  Signals::fault(Thread::current(), 0, 1, 11, 13, error);
+  CCB::restart_event_loop();
+}
+
+extern "C" [[noreturn]] void kernelCpuException(unsigned vector, uint64_t rip) {
+  KPANIC("CPU exception ? in kernel mode at ?\n", vector, rip);
+}
+
+extern "C" [[noreturn]] void userCpuException(unsigned vector) {
+  sti();
+  const auto &thread = Thread::current();
+  const int sig = vector == 0 ? 8 : vector == 3 ? 5 : 4;
+  // Divide error and breakpoint use reason 1, invalid opcode uses ILL_ILLOPN.
+  const int code = vector == 6 ? 2 : 1;
+  Signals::fault(thread, thread->state.rip, code, sig, int(vector));
   CCB::restart_event_loop();
 }

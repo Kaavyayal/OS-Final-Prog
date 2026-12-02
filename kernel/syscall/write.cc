@@ -91,8 +91,11 @@ sync<int64_t> Syscall::write(Thread thread) {
         {
           LockGuard g{file->pipe->lock};
           auto &p = *file->pipe.operator->();
-          if (!p.readers.get())
-            co_return done ? int64_t(done) : -32;
+          if (!p.readers.get()) {
+            // The syscall result remains visible if SIGPIPE is ignored or handled.
+            thread->broken_pipe_pending = true;
+            co_return done ? int64_t(done) : -32; // -EPIPE
+          }
           if (4096 - p.size >= count) {
             for (uint64_t i = 0; i < count; ++i)
               p.bytes[(p.head + p.size + i) % 4096] = bytes[i];
