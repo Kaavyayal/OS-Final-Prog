@@ -21,6 +21,7 @@
 
 namespace impl {
 SpinLock putch_spin{};
+
 }
 
 void putch(const char ch) {

@@ -34,7 +34,7 @@ template <typename T> class Mutex {
     Event *next = waiters.remove();
 
     if (next != nullptr) {
-      impl::ready_queue.add(next);
+      impl::schedule_local(next);
     } else {
       locked = false;
     }

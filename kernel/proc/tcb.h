@@ -19,6 +19,7 @@
 #include "proc/process.h"
 #include "proc/thread.h"
 #include "sched/atomic.h"
+#include "sched/event_loop.h"
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -51,6 +52,12 @@ struct TCB {
   // System calls in a row that went straight back to user mode.
   //   Q: Why make the thread take a turn in the ready queue after a few?
   uint32_t direct_returns = 0;
+
+  uint32_t level = 0;
+  uint32_t ticks_left = impl::TIMER[0];
+  uint64_t time_zero_level = 0; //jiffies at last time at level 0
+  int32_t home_core = -1; // defaults to -1 until thread is dispatched
+
   // The mask and saved handler frames belong to the interrupted thread.
   uint64_t blocked = 0;
   bool broken_pipe_pending = false;
@@ -91,6 +98,7 @@ struct TCB {
   // Has the thread ended? Its TCB can still be around.
   bool ended() const { return ended_; }
 
+  
 private:
   // Thread::create makes it.
   TCB(Process process, int tid, bool is_leader)

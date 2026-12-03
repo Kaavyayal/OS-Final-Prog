@@ -15,13 +15,95 @@
 #include "lib/print.h"
 #include "proc/ccb.h"
 #include "proc/tcb.h"
+#include "boot/system_main.h"
+#include "arch/pit.h"
 
 namespace impl {
 
-Queue<Event, SpinLock> ready_queue{};
-Queue<Event, SpinLock> preempted_queue{};
+Queue<Event, SpinLock> global_queue{};
+Atomic<int64_t> global_pending{0};
 Atomic<uint64_t> started = 0;
 Atomic<uint64_t> finished = 0;
+
+//check global without lock
+Event *try_global() {
+  if (global_pending.get() <= 0) {
+    return nullptr;
+  }
+  if (Event *e = global_queue.remove()) {
+    global_pending.fetch_sub(1);
+    return e;
+  }
+  return nullptr;
+}
+
+void schedule_local(Event *event) {
+  CCB *self = CCB::current();
+  LockGuard g{self->local_queue_lock};
+  self->local_queue[0].add(event);
+}
+
+namespace {
+
+//pop highest priority in mlfq
+Event *pop_local() {
+  CCB *self = CCB::current();
+  LockGuard g{self->local_queue_lock};
+  for (auto &level : self->local_queue) {
+    if (Event *e = level.remove()) {
+      return e;
+    }
+  }
+  return nullptr; //nothing in local queue
+}
+
+//work stealing only done with local and global queue are empty
+Event *steal() {
+  CCB *self = CCB::current();
+
+  const uint64_t n = Sys::core_count;
+  //go through cores to find something to steal
+  for (uint64_t i = 1; i < n; ++i) {
+    CCB *other = CCB::core_ccbs[(uint64_t(self->id) + i) % n];
+    if (other == nullptr) {
+      continue;
+    }
+    LockGuard g{other->local_queue_lock};
+    for (auto &level : other->local_queue) { //find highest priority work to steal
+      if (Event *e = level.remove()) {
+        return e;
+      }
+    }
+  }
+  return nullptr; //nothing to steal
+}
+
+//check local queue, global queue, then peer's queues for work
+Event *next_event() {
+  CCB *self = CCB::current();
+  uint64_t currTime = Pit::jiffies.get();
+  //periodalically check global queue even when local has work to avoid starvation
+  if (currTime >= self->next_global_check) {
+    self->next_global_check = currTime + GLOB_CHECK_TIMER;
+    if (Event *e = try_global()) {
+      return e;
+    }
+  }
+  //local, global, steal
+  if (Event *e = pop_local()) {
+    return e;
+  }
+  if (Event *e = try_global()) {
+    return e;
+  }
+  if (currTime < self->next_steal_check) {
+    return nullptr; //can't steal too often
+  }
+  self->next_steal_check = currTime + STEAL_RETRY_TIMER;
+  return steal();
+}
+
+}
 
 [[noreturn]]
 void event_loop(bool shutdown_when_done) {
@@ -33,23 +115,8 @@ void event_loop(bool shutdown_when_done) {
     // queue nonempty: its last reference must not delay child reaping.
     if (CCB::current()->running.thread()->ended())
       Thread::kernel().enter();
-    // Favor work that blocks or yields over threads consuming full quanta.
-    // Periodically serve the latter even when the preferred queue stays busy.
-    auto &count = CCB::current()->preferred_events;
-    Event *event = nullptr;
-    if (count >= 64) {
-      event = preempted_queue.remove();
-      count = 0;
-    }
-    if (!event) {
-      event = ready_queue.remove();
-      if (event)
-        ++count;
-    }
-    if (!event) {
-      event = preempted_queue.remove();
-      count = 0;
-    }
+    
+    Event *event = next_event();
     if (event) {
       event->dispatch();
     } else {

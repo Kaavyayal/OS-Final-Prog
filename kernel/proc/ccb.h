@@ -22,6 +22,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <utility>
+#include "sched/event_loop.h"
+#include "boot/system_main.h"
 
 // Core control block: per-core data, reached through GS.
 //   Q: Why GS rather than a global array indexed by core id?
@@ -62,12 +64,16 @@ struct CCB {
   Running running{};
 
   TLB::Mailbox tlb_mailbox; // shootdown requests for this core
+  
+  Queue<Event, NoLock> local_queue[impl::LEVELS];
+  SpinLock local_queue_lock{};
+  uint64_t next_global_check = 0; //jiffies for this core's next peek
+  uint64_t next_steal_check = 0; //for next steal attempt
+  static CCB *core_ccbs[Sys::MAX_CORES]; //every core's ccb, idx using id
 
   // The slab this core allocates from (heap.cc).
   //   Q: Why must interrupts be off while it changes?
   heap::Slab *slab = nullptr;
-  uint32_t preferred_events = 0;
-
   GDT gdt; // this core's GDT and TSS
 
   CCB(uint32_t id, uint32_t apic_id);

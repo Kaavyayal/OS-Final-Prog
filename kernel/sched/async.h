@@ -31,7 +31,7 @@ struct YieldAwaiter {
   bool await_ready() const noexcept { return false; }
   template <Queueable P>
   void await_suspend(std::coroutine_handle<P> h) const noexcept {
-    ready_queue.add(&h.promise());
+    schedule_local(&h.promise());
   }
   void await_resume() const noexcept {}
 };
@@ -91,7 +91,7 @@ template <typename T = void> class async {
     while (event != nullptr) {
       // next first: once it's queued, it can run and be gone
       Event *const next = event->next;
-      impl::ready_queue.add(event);
+      impl::schedule_local(event);
       event = next;
     }
   }

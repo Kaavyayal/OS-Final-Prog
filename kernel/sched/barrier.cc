@@ -25,7 +25,7 @@ bool Barrier::Arrive::await_ready() noexcept {
   while (event != nullptr) {
     // next first: once it's queued, it can run and be gone
     Event *const next = event->next;
-    impl::ready_queue.add(event);
+    impl::schedule_local(event);
     event = next;
   }
   return true;
