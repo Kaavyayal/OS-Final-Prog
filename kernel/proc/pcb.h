@@ -70,8 +70,10 @@ struct PCB {
   struct Action {
     uint64_t handler = 0, flags = 0, restorer = 0, mask = 0;
   };
-  // Process-wide dispositions, pending bits, sender IDs, and the alarm deadline.
+  // Protects stop state, dispositions, pending bits, sender IDs, and the alarm.
   SpinLock signal_lock;
+  bool stopped = false;
+  Thread stopped_threads;
   Action actions[Signals::standard_max + 1]{};
   uint64_t pending = 0, alarm_at = 0;
   uint64_t senders[Signals::standard_max + 1]{};

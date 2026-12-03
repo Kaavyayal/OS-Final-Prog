@@ -7,4 +7,6 @@
 *** Child exit delivered SIGCHLD and wait4 returned its status
 *** CPU exceptions delivered SIGILL, SIGTRAP, SIGFPE
 *** File mappings past EOF delivered SIGBUS
+*** SIGXCPU default action, ignore, and handler passed
 *** Explicit SIGURG, SIGWINCH, SIGXFSZ, SIGVTALRM delivery passed
+*** SIGSTOP, SIGCONT, and SIGKILL of a stopped child passed

@@ -28,7 +28,10 @@ terminates the process to avoid retrying the same fault indefinitely.
 | SIGALRM | 14 | Terminate | Expiration of a one-shot `alarm` |
 | SIGTERM | 15 | Terminate | Explicit delivery only |
 | SIGCHLD | 17 | Ignore | A child exits. Its exit status remains available through `wait4` |
+| SIGCONT | 18 | Resume | Explicit delivery resumes the process even if the signal is ignored or masked |
+| SIGSTOP | 19 | Stop | Explicit delivery stops the process at user-return boundaries. Uncatchable and unblockable |
 | SIGURG | 23 | Ignore | Explicit delivery only |
+| SIGXCPU | 24 | Terminate | Explicit delivery only |
 | SIGXFSZ | 25 | Terminate | Explicit delivery only |
 | SIGVTALRM | 26 | Terminate | Explicit delivery only |
 | SIGWINCH | 28 | Ignore | Explicit delivery only |
@@ -69,8 +72,14 @@ handler or ignored disposition lets the caller see that result.
 The kernel accepts `SA_SIGINFO`, `SA_RESTORER`, and `SA_RESTART` in the action
 flags. Delivery supplies the three handler arguments. Automatic syscall restart,
 waking ordinary blocked syscalls for signal delivery, alternate signal stacks,
-independent `sigprocmask`, real-time queues, and job control are outside this
-implementation. Alarms are checked at user-return boundaries using PIT ticks.
+independent `sigprocmask`, real-time queues, and terminal job control are outside
+this implementation. Alarms are checked at user-return boundaries using PIT ticks.
+
+`SIGSTOP` parks threads when they are ready to return to user mode. A blocked
+syscall can finish while the process is stopped, and its thread then parks at
+the same boundary. `SIGCONT` requeues parked threads and can also invoke a
+handler. `SIGKILL` releases parked threads so they can exit. `wait4` reports
+termination status and does not report stop or continue transitions.
 
 ## Build and run the signal test
 
@@ -89,6 +98,7 @@ The first command builds the test's static `/sbin/init`. The second boots it in
 QEMU and compares its serial output with [signals.ok](signals.ok). The test
 covers handler return, previous-action queries, invalid action output pointers,
 default termination and ignore behavior, SIGKILL, alarm expiration, broken
-pipes, child notification, CPU exceptions, and both kinds of file mapping past
-EOF. For a failure, inspect `signals.diff`, `signals.debug`, and
+pipes, child notification, CPU exceptions, both kinds of file mapping past
+EOF, and stopping, continuing, and killing stopped children. For a failure,
+inspect `signals.diff`, `signals.debug`, and
 `signals.failure`. Run the existing MAP_SHARED test with `make -s kaavyay.test`.

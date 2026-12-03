@@ -44,8 +44,43 @@ void reap(int pid) {
       return;
     }
 }
+// Called with signal_lock held. Only threads ready for user mode are parked.
+static void resume_stopped(const Process &target) {
+  target->stopped = false;
+  while (target->stopped_threads != nullptr) {
+    Thread thread = std::move(target->stopped_threads);
+    target->stopped_threads = std::move(thread->next_stopped);
+    std::move(thread).schedule();
+  }
+}
+
+void release_stopped(Process target) {
+  LockGuard g{target->signal_lock};
+  resume_stopped(target);
+}
+
+bool park_if_stopped(Thread thread) {
+  auto target = thread->process;
+  LockGuard g{target->signal_lock};
+  if (!target->stopped || target->exiting())
+    return false;
+  thread->next_stopped = std::move(target->stopped_threads);
+  target->stopped_threads = std::move(thread);
+  return true;
+}
+
 void post_standard(Process target, int sig, uint64_t sender) {
   LockGuard g{target->signal_lock};
+  if (target->exiting())
+    return;
+  if (sig == sigstop) {
+    target->pending &= ~bit(sigcont);
+    target->stopped = true;
+    return;
+  }
+  if (sig == sigcont)
+    resume_stopped(target);
+
   const auto &action = target->actions[sig];
   if (action.handler == 1 ||
       (action.handler == 0 && default_ignored(sig)))
@@ -69,7 +104,7 @@ bool pending(Thread t) {
       p->pending |= bit(14);
     }
   }
-  return t->fault_signal ||
+  return p->stopped || t->fault_signal ||
          (t->broken_pipe_pending && !(t->blocked & bit(13))) ||
          (p->pending & ~t->blocked);
 }

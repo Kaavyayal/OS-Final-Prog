@@ -152,6 +152,8 @@ void ResumeThread::dispatch() {
   }
   {
     const Thread t = Thread::current();
+    if (Signals::park_if_stopped(t))
+      return;
     if (!t->signal_checked && Signals::pending(t)) {
       auto delivery = Signals::deliver(t);
       if (!delivery.await_ready()) {

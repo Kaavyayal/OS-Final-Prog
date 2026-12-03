@@ -216,7 +216,8 @@ sync<int64_t> Syscall::extended(Thread t, uint32_t number) {
   if (number == 62) {
     int pid = int(s.rdi), sig = int(s.rsi);
     if (pid <= 0 ||
-        (sig != 0 && sig != Signals::sigkill && !Signals::catchable(sig)))
+        (sig != 0 && sig != Signals::sigkill && sig != Signals::sigstop &&
+         !Signals::catchable(sig)))
       co_return EINVAL;
     if (!Signals::exists(pid))
       co_return -3;

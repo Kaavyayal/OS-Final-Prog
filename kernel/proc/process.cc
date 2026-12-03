@@ -55,6 +55,7 @@ void Process::exit_group(int status) const {
       pcb_->exiting_.set(true);
     }
   }
+  Signals::release_stopped(*this);
   Futex::cancel(*this);
 }
 

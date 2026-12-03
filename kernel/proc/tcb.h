@@ -31,6 +31,7 @@ struct TCB {
   Atomic<bool> ended_{false};
   // Its ready-queue event while it's runnable.
   ResumeThread resume_event{};
+  Thread next_stopped;
   // Its process, kept alive by the thread.
   //   Q: When is the process's memory freed?
   const Process process;

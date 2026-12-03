@@ -178,6 +178,7 @@ static const struct kernel_action remember_action = {
     0
 };
 static const struct kernel_action default_action = {0};
+static const struct kernel_action ignore_action = {.handler = 1};
 
 static void test_ignored_default(int sig) {
     long self = syscall6(39, 0, 0, 0, 0, 0, 0);
@@ -187,6 +188,19 @@ static void test_ignored_default(int sig) {
     check(syscall6(62, self, sig, 0, 0, 0, 0) == 0, "send handled signal");
     check(handled_signal == sig, "handler did not receive signal");
     set_action(sig, &default_action);
+}
+
+static void test_sigxcpu(void) {
+    test_default_action(24);
+    long self = syscall6(39, 0, 0, 0, 0, 0, 0);
+    handled_signal = 0;
+    set_action(24, &ignore_action);
+    check(syscall6(62, self, 24, 0, 0, 0, 0) == 0, "send ignored SIGXCPU");
+    set_action(24, &remember_action);
+    check(handled_signal == 0, "ignored SIGXCPU remained pending");
+    check(syscall6(62, self, 24, 0, 0, 0, 0) == 0, "send caught SIGXCPU");
+    check(handled_signal == 24, "SIGXCPU handler did not run and return");
+    set_action(24, &default_action);
 }
 
 static long write_to_broken_pipe(void) {
@@ -212,6 +226,62 @@ static void test_sigpipe(void) {
     set_action(13, &ignore);
     check(write_to_broken_pipe() == -32, "broken pipe did not return EPIPE");
     set_action(13, &default_action);
+}
+
+static void test_stopped_pipe_reader(const struct kernel_action *continue_action,
+                                     int expected_signal) {
+    int ready_pipe[2], data_pipe[2];
+    const char byte = 'x';
+    check(syscall6(293, (long)ready_pipe, 0, 0, 0, 0, 0) == 0, "reader setup pipe");
+    check(syscall6(293, (long)data_pipe, 0, 0, 0, 0, 0) == 0, "reader data pipe");
+    long child = fork_child();
+    if (child == 0) {
+        handled_signal = 0;
+        set_action(18, continue_action);
+        // Tell the parent the disposition is installed before it sends SIGSTOP.
+        check(syscall6(1, ready_pipe[1], (long)&byte, 1, 0, 0, 0) == 1, "reader ready");
+        char received = 0;
+        check(syscall6(0, data_pipe[0], (long)&received, 1, 0, 0, 0) == 1 &&
+              received == 'x', "stop test read");
+        check(handled_signal == expected_signal, "wrong SIGCONT handler behavior");
+        finish(42);
+    }
+    char ready = 0;
+    check(syscall6(0, ready_pipe[0], (long)&ready, 1, 0, 0, 0) == 1 && ready == byte,
+          "wait for reader setup");
+    check(syscall6(62, child, 19, 0, 0, 0, 0) == 0, "send SIGSTOP");
+    check(syscall6(1, data_pipe[1], (long)&byte, 1, 0, 0, 0) == 1, "wake stopped reader");
+    int status = 0;
+    for (unsigned i = 0; i < 64; ++i)
+        yield_cpu();
+    check(syscall6(61, child, (long)&status, 1, 0, 0, 0) == 0,
+          "stopped child ran after pipe became readable");
+    check(syscall6(62, child, 18, 0, 0, 0, 0) == 0, "send SIGCONT");
+    check(syscall6(61, child, (long)&status, 0, 0, 0, 0) == child &&
+          status == (42 << 8), "continued child did not finish");
+    for (unsigned i = 0; i < 2; ++i) {
+        check(syscall6(3, ready_pipe[i], 0, 0, 0, 0, 0) == 0, "close setup pipe");
+        check(syscall6(3, data_pipe[i], 0, 0, 0, 0, 0) == 0, "close data pipe");
+    }
+}
+
+static void test_stop_continue(void) {
+    check(syscall6(13, 19, (long)&remember_action, 0, 8, 0, 0) == -22,
+          "rt_sigaction should reject SIGSTOP");
+    test_stopped_pipe_reader(&default_action, 0);
+    test_stopped_pipe_reader(&ignore_action, 0);
+    test_stopped_pipe_reader(&remember_action, 18);
+
+    long child = fork_child();
+    if (child == 0) {
+        long self = syscall6(39, 0, 0, 0, 0, 0, 0);
+        syscall6(62, self, 19, 0, 0, 0, 0);
+        check(0, "child ran after stopping itself");
+    }
+    for (unsigned i = 0; i < 64; ++i)
+        yield_cpu();
+    check(syscall6(62, child, 9, 0, 0, 0, 0) == 0, "kill stopped child");
+    wait_signal(child, 9);
 }
 
 static void test_sigchld(void) {
@@ -275,9 +345,13 @@ void test_main(void) {
 
     test_ignored_default(23);
     test_ignored_default(28);
+    test_sigxcpu();
+    say("*** SIGXCPU default action, ignore, and handler passed\n");
     test_default_action(25);
     test_default_action(26);
     say("*** Explicit SIGURG, SIGWINCH, SIGXFSZ, SIGVTALRM delivery passed\n");
+    test_stop_continue();
+    say("*** SIGSTOP, SIGCONT, and SIGKILL of a stopped child passed\n");
     finish(0);
 }
 
