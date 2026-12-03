@@ -152,6 +152,7 @@ void ResumeThread::dispatch() {
   }
   {
     const Thread t = Thread::current();
+    // A syscall can finish while this process is stopped.
     if (Signals::park_if_stopped(t))
       return;
     if (!t->signal_checked && Signals::pending(t)) {

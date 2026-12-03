@@ -41,45 +41,51 @@ status word. The kernel does not write core dumps. A broken-pipe write returns
 `-EPIPE` if zero bytes were written, or the partial byte count otherwise. A
 handler or ignored disposition lets the caller see that result.
 
-## From signal to handler
+## How does a signal reach a thread?
 
-1. [The syscall dispatcher](kernel/syscall/extended.cc) handles `kill` (62),
-   `alarm` (37), `rt_sigaction` (13), and `rt_sigreturn` (15). `kill` takes a
-   positive PID. Signal 0 checks PID existence. `alarm(0)` cancels the timer.
-   `rt_sigaction` uses an eight-byte mask and can return the previous action.
-2. [The process control block](kernel/proc/pcb.h) stores dispositions, pending
-   bits, sender PIDs, and the alarm deadline under `signal_lock`. Repeated
-   process-directed signals coalesce while pending and retain the first sender.
-   `fork` inherits dispositions and the calling thread's mask. `execve`
-   resets caught dispositions and preserves explicit ignores.
-3. [The exception stubs](kernel/arch/machine.S) and
-   [page-fault handler](kernel/mm/vmm.cc) report synchronous faults on the
-   faulting thread. Page faults resolved by demand paging or copy-on-write
-   retry the instruction. Exception metadata distinguishes mapping errors,
-   access errors, and pages beyond a mapped file's EOF.
-4. [The scheduler](kernel/proc/thread.cc) checks for signals before resuming a
-   user thread. [Delivery](kernel/proc/signals.cc) handles synchronous faults
-   first, then a pending broken-pipe notification for the writer, then eligible
-   process-directed signals in signal-number order. An eligible thread may
-   consume a process-directed signal when its mask allows it.
-5. For a user handler, delivery places a context and signal information on the
-   user stack, preserves the x86-64 red zone, and passes the signal number,
-   signal info pointer, and context pointer in RDI, RSI, and RDX. The handler
-   mask and current signal are blocked while the handler runs. A handler must
-   supply an `SA_RESTORER` trampoline that invokes `rt_sigreturn` to restore
-   registers and the saved mask. The supplied test includes one.
+First, `kill` looks up the target by its PID. A call with signal 0 just
+checks if that PID exists. For most signals, the kernel sets a bit in the
+target's process control block. If the same signal comes in again before
+delivery, the bit is already set, so the kernel keeps the first sender.
+`signal_lock` protects the pending bits, signal actions, and alarm deadline
+when different cores access them. `fork` copies the actions and the calling
+thread's mask. `execve` resets caught actions and leaves ignored signals
+ignored.
+
+Before a thread goes back to user mode, the scheduler checks its signals.
+It handles a CPU fault first because that fault belongs to the thread that
+caused it. The fault info tells the handler whether an address was unmapped,
+access was denied, or a mapped page was past EOF. A page fault that demand
+paging or copy-on-write can fix just retries the instruction. Next comes a
+broken-pipe signal for the writer.
+After that, the scheduler checks the process's pending signals in number
+order and takes the first one the thread's mask allows.
+
+## How does a handler return?
+
+`rt_sigaction` can set an action and return the old one. Its mask size is
+eight bytes. When the kernel runs a handler, it saves the thread's state and
+puts a copy of the context and signal info on the user stack below the
+x86-64 red zone. It puts the signal number, info pointer, and context
+pointer in RDI, RSI, and RDX. The thread blocks the signal being handled and
+any signals in the action's mask while the handler runs. The handler returns
+through the `SA_RESTORER` trampoline, which calls `rt_sigreturn` to restore
+the registers and the old mask. The signal test has an example trampoline.
 
 The kernel accepts `SA_SIGINFO`, `SA_RESTORER`, and `SA_RESTART` in the action
 flags. Delivery supplies the three handler arguments. Automatic syscall restart,
 waking ordinary blocked syscalls for signal delivery, alternate signal stacks,
 independent `sigprocmask`, real-time queues, and terminal job control are outside
-this implementation. Alarms are checked at user-return boundaries using PIT ticks.
+this implementation. `alarm(0)` cancels the timer. At each signal check the
+kernel compares the deadline with the current PIT tick count.
 
-`SIGSTOP` parks threads when they are ready to return to user mode. A blocked
-syscall can finish while the process is stopped, and its thread then parks at
-the same boundary. `SIGCONT` requeues parked threads and can also invoke a
-handler. `SIGKILL` releases parked threads so they can exit. `wait4` reports
-termination status and does not report stop or continue transitions.
+## What if a stopped thread is waiting on I/O?
+
+The I/O can finish while the process is stopped. When the thread is ready to
+go back to user mode, the scheduler sees the stopped flag and parks it.
+`SIGCONT` puts the parked threads back on the ready queue, even when its
+action is set to ignore. `SIGKILL` also releases parked threads so they can
+exit. `wait4` reports exits only, including the terminating signal.
 
 ## Build and run the signal test
 

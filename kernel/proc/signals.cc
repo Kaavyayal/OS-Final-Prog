@@ -44,7 +44,7 @@ void reap(int pid) {
       return;
     }
 }
-// Called with signal_lock held. Only threads ready for user mode are parked.
+// Hold signal_lock so a thread can't park after we wake the stopped list.
 static void resume_stopped(const Process &target) {
   target->stopped = false;
   while (target->stopped_threads != nullptr) {
@@ -74,6 +74,7 @@ void post_standard(Process target, int sig, uint64_t sender) {
   if (target->exiting())
     return;
   if (sig == sigstop) {
+    // A new stop cancels a continue handler that hasn't run yet.
     target->pending &= ~bit(sigcont);
     target->stopped = true;
     return;
@@ -86,7 +87,7 @@ void post_standard(Process target, int sig, uint64_t sender) {
       (action.handler == 0 && default_ignored(sig)))
     return;
 
-  // Repeated standard signals share one pending bit and keep the first sender.
+  // Keep the first sender if this signal is already pending.
   const auto mask = bit(sig);
   if (!(target->pending & mask)) {
     target->senders[sig] = sender;

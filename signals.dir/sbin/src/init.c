@@ -238,7 +238,7 @@ static void test_stopped_pipe_reader(const struct kernel_action *continue_action
     if (child == 0) {
         handled_signal = 0;
         set_action(18, continue_action);
-        // Tell the parent the disposition is installed before it sends SIGSTOP.
+        /* Let the parent stop us after the action is set. */
         check(syscall6(1, ready_pipe[1], (long)&byte, 1, 0, 0, 0) == 1, "reader ready");
         char received = 0;
         check(syscall6(0, data_pipe[0], (long)&received, 1, 0, 0, 0) == 1 &&
@@ -251,9 +251,10 @@ static void test_stopped_pipe_reader(const struct kernel_action *continue_action
           "wait for reader setup");
     check(syscall6(62, child, 19, 0, 0, 0, 0) == 0, "send SIGSTOP");
     check(syscall6(1, data_pipe[1], (long)&byte, 1, 0, 0, 0) == 1, "wake stopped reader");
-    int status = 0;
+    /* Let the reader run if the pipe wakeup put it back on the ready queue. */
     for (unsigned i = 0; i < 64; ++i)
         yield_cpu();
+    int status = 0;
     check(syscall6(61, child, (long)&status, 1, 0, 0, 0) == 0,
           "stopped child ran after pipe became readable");
     check(syscall6(62, child, 18, 0, 0, 0, 0) == 0, "send SIGCONT");
@@ -275,7 +276,7 @@ static void test_stop_continue(void) {
     long child = fork_child();
     if (child == 0) {
         long self = syscall6(39, 0, 0, 0, 0, 0, 0);
-        syscall6(62, self, 19, 0, 0, 0, 0);
+        check(syscall6(62, self, 19, 0, 0, 0, 0) == 0, "stop self");
         check(0, "child ran after stopping itself");
     }
     for (unsigned i = 0; i < 64; ++i)
