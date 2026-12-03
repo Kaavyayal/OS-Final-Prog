@@ -21,12 +21,16 @@
 #include <coroutine>
 
 namespace impl {
-extern Queue<Event, SpinLock> preempted_queue;
 
-// The event loop's work: coroutines and threads to resume, in order.
-//   Q: What happens to queued work while a core runs user code?
-//   Q: How could every core get stuck at once?
-extern Queue<Event, SpinLock> ready_queue;
+constexpr uint32_t LEVELS = 4; //0 highest priority in mlfq
+constexpr uint32_t TIMER[LEVELS] = {4, 8, 16, 32}; //ticks a thread gets before demoting a level
+constexpr uint64_t BOOST_TIMER = 200; //when hits 0, boost to level 0
+constexpr uint64_t GLOB_CHECK_TIMER = 61; //check global queue
+constexpr uint64_t STEAL_RETRY_TIMER = 8; //don't try to steal more often than this
+
+extern Queue<Event, SpinLock> global_queue;
+extern Atomic<int64_t> global_pending;
+void schedule_local(Event *event);
 
 [[noreturn]] void event_loop(bool shutdown_when_done);
 extern Atomic<uint64_t> started;

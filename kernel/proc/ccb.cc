@@ -32,6 +32,8 @@ static_assert(offsetof(CCB, running) == 0x20);
 CCB::CCB(uint32_t id, uint32_t apic_id)
     : self(this), id(id), apic_id(apic_id) {}
 
+CCB *CCB::core_ccbs[Sys::MAX_CORES]{};
+ 
 void CCB::Running::set(Thread thread) {
   saved_state_ = &thread->state;
   // The new thread's CR3, loaded before letting go of the old thread.
@@ -39,12 +41,16 @@ void CCB::Running::set(Thread thread) {
   if (get_cr3() != cr3) {
     set_cr3(cr3);
   }
+  thread->home_core = int32_t(CCB::current()->id); //assign home to queue on local
+
   // last: letting go of the old thread can delete it
   thread_ = std::move(thread);
 }
 
 void CCB::init_core(Storage &storage, uint32_t id, uint32_t apic_id) {
-  wrgsbase(uintptr_t(new (storage.bytes) CCB(id, apic_id)));
+  CCB *ccb = new (storage.bytes) CCB(id, apic_id);
+  wrgsbase(uintptr_t(ccb));
+  core_ccbs[id] = ccb;
 }
 
 void CCB::start_core(uint64_t stack_top) {

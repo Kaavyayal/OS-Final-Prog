@@ -94,7 +94,7 @@ bool Shootdown::post(Event *waiter) {
 void Shootdown::ack() {
   flush(start_, end_);
   if (pending_.sub_fetch(1) == 0) {
-    impl::ready_queue.add(waiter_);
+    impl::schedule_local(waiter_);
   }
 }
 
