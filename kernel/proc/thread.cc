@@ -24,7 +24,7 @@
 #include "sched/atomic.h"
 #include "sched/event_loop.h"
 #include <utility>
-
+#include "arch/pit.h"
 namespace {
 
 // tids and pids come from the same counter, like on Linux.
@@ -119,12 +119,36 @@ void Thread::exit(this Thread self, int64_t code) {
 
 void Thread::schedule(this Thread self, bool preempted) {
   TCB *const tcb = self.tcb_.operator->(); // before self is moved from
+  if (++tcb->scheds_since_zero >= impl::BOOST_RESCHED_COUNT) {
+    //boost reschedule count hit, send to level 0
+    tcb->level = 0;
+    tcb->ticks_left = impl::TIMER[0];
+    tcb->scheds_since_zero = 0;
+  }
+  else if (preempted) {
+    if (--tcb->ticks_left == 0) {
+      if (tcb->level + 1 < impl::LEVELS) {
+        tcb->level++;
+      }
+      tcb->ticks_left = impl::TIMER[tcb->level];
+    }
+  }
+  else {
+    tcb->ticks_left = impl::TIMER[tcb->level];
+  }
   // the queued event holds the thread, until dispatch
   tcb->resume_event.thread = std::move(self);
-  if (preempted)
-    impl::preempted_queue.add(&tcb->resume_event);
-  else
-    impl::ready_queue.add(&tcb->resume_event);
+  
+  if (tcb->level == 0) { //top priority is global
+    impl::global_queue.add(&tcb->resume_event);
+    impl::global_pending.fetch_add(1);
+  }
+  else {
+    CCB *home = CCB::core_ccbs[tcb->home_core];
+    LockGuard g{home->local_queue_lock};
+    home->local_queue[tcb->level].add(&tcb->resume_event);
+  }
+    
 }
 
 namespace {

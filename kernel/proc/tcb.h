@@ -19,6 +19,7 @@
 #include "proc/process.h"
 #include "proc/thread.h"
 #include "sched/atomic.h"
+#include "sched/event_loop.h"
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -50,6 +51,12 @@ struct TCB {
   //   Q: Why make the thread take a turn in the ready queue after a few?
   uint32_t direct_returns = 0;
   uint64_t blocked = 0;
+
+  uint32_t level = 0;
+  uint32_t ticks_left = impl::TIMER[0];
+  uint32_t scheds_since_zero = 0; //reschedules since at level 0
+  int32_t home_core = -1; // defaults to -1 until thread is dispatched
+
   bool signal_checked = false;
   int fault_signal = 0;
   int fault_code = 1;
@@ -85,6 +92,7 @@ struct TCB {
   // Has the thread ended? Its TCB can still be around.
   bool ended() const { return ended_; }
 
+  
 private:
   // Thread::create makes it.
   TCB(Process process, int tid, bool is_leader)
