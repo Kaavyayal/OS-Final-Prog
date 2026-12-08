@@ -17,6 +17,8 @@
 #include "proc/tcb.h"
 #include "boot/system_main.h"
 #include "arch/pit.h"
+#include "boot/system_main.h"
+#include "arch/pit.h"
 
 namespace impl {
 
@@ -49,12 +51,18 @@ namespace {
 Event *pop_local() {
   CCB *self = CCB::current();
   LockGuard g{self->local_queue_lock};
-  for (auto &level : self->local_queue) {
-    if (Event *e = level.remove()) {
+  return self->local_queue[0].remove();
+}
+
+Event *pop_demoted_local() {
+  CCB *self = CCB::current();
+  LockGuard g{self->local_queue_lock};
+  for (uint32_t level = 1; level < impl::LEVELS; ++level) {
+    if (Event *e = self->local_queue[level].remove()) {
       return e;
     }
   }
-  return nullptr; //nothing in local queue
+  return nullptr; //nothing demoted waiting in local
 }
 
 //work stealing only done with local and global queue are empty
@@ -81,25 +89,24 @@ Event *steal() {
 //check local queue, global queue, then peer's queues for work
 Event *next_event() {
   CCB *self = CCB::current();
-  uint64_t currTime = Pit::jiffies.get();
-  //periodalically check global queue even when local has work to avoid starvation
-  if (currTime >= self->next_global_check) {
-    self->next_global_check = currTime + GLOB_CHECK_TIMER;
-    if (Event *e = try_global()) {
-      return e;
-    }
-  }
-  //local, global, steal
-  if (Event *e = pop_local()) {
+  const uint32_t count = ++self->dispatch_count;
+  
+  
+  if (Event *e = pop_local()) { //specifically for sync wakeups
     return e;
   }
+
+  //level 0 is global queue
   if (Event *e = try_global()) {
     return e;
   }
-  if (currTime < self->next_steal_check) {
+  if (Event *e = pop_demoted_local()) {
+    return e;
+  }
+  if (count < self->next_steal_check) {
     return nullptr; //can't steal too often
   }
-  self->next_steal_check = currTime + STEAL_RETRY_TIMER;
+  self->next_steal_check = count + STEAL_RETRY_TIMER;
   return steal();
 }
 
@@ -115,6 +122,8 @@ void event_loop(bool shutdown_when_done) {
     // queue nonempty: its last reference must not delay child reaping.
     if (CCB::current()->running.thread()->ended())
       Thread::kernel().enter();
+    
+    Event *event = next_event();
     
     Event *event = next_event();
     if (event) {

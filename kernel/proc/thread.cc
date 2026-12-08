@@ -141,8 +141,8 @@ void Thread::schedule(this Thread self, bool preempted) {
   }
   // the queued event holds the thread, until dispatch
   tcb->resume_event.thread = std::move(self);
-  if (tcb->home_core < 0) { //not assigned a core
-    //put in global queue
+  
+  if (tcb->level == 0) { //top priority is global
     impl::global_queue.add(&tcb->resume_event);
     impl::global_pending.fetch_add(1);
   }

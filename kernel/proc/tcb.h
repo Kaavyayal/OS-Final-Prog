@@ -20,6 +20,7 @@
 #include "proc/thread.h"
 #include "sched/atomic.h"
 #include "sched/event_loop.h"
+#include "sched/event_loop.h"
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -97,6 +98,8 @@ struct TCB {
 
   // Has the thread ended? Its TCB can still be around.
   bool ended() const { return ended_; }
+
+  
 
   
 private:
