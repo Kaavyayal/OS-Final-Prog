@@ -18,7 +18,6 @@
 #include "boot/system_main.h"
 #include "arch/pit.h"
 #include "boot/system_main.h"
-#include "arch/pit.h"
 
 namespace impl {
 
@@ -89,13 +88,18 @@ Event *steal() {
 //check local queue, global queue, then peer's queues for work
 Event *next_event() {
   CCB *self = CCB::current();
-  const uint32_t count = ++self->dispatch_count;
-  
+  uint64_t currTime = Pit::jiffies.get();
+  //periodalically check global queue even when local has work to avoid starvation
+  if (currTime >= self->next_global_check) {
+    self->next_global_check = currTime + GLOB_CHECK_TIMER;
+    if (Event *e = try_global()) {
+      return e;
+    }
+  }
   
   if (Event *e = pop_local()) { //specifically for sync wakeups
     return e;
   }
-
   //level 0 is global queue
   if (Event *e = try_global()) {
     return e;
@@ -103,10 +107,10 @@ Event *next_event() {
   if (Event *e = pop_demoted_local()) {
     return e;
   }
-  if (count < self->next_steal_check) {
+  if (currTime < self->next_steal_check) {
     return nullptr; //can't steal too often
   }
-  self->next_steal_check = count + STEAL_RETRY_TIMER;
+  self->next_steal_check = currTime + STEAL_RETRY_TIMER;
   return steal();
 }
 
@@ -125,7 +129,6 @@ void event_loop(bool shutdown_when_done) {
     
     Event *event = next_event();
     
-    Event *event = next_event();
     if (event) {
       event->dispatch();
     } else {
